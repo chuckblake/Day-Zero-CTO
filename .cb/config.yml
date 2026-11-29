@@ -1,7 +1,7 @@
 # .cb/config.yml — per-repo cb workflow config (committed; NO secrets here).
 # Day Zero CTO: a stdlib-only Python tool (python3 -m unittest, no dependencies, no CI).
 # Modeled on ~/code/rewatchvault/.cb/config.yml and ~/code/smoketest/.cb/config.yml.
-project:   { key: DAYZEROCTO }
+project:   { key: DZC }  # DAYZEROCTO until 2026-11-29; its 21 issues are done and keep their ids
 backlog:
   backend: markdown
   dir: "${vault}/cb-dev/dzcto/backlog"
