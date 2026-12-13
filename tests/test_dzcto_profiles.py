@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,11 +38,18 @@ def v1_report() -> dict:
 
 
 def snapshot(root: Path) -> dict[str, bytes | None]:
-    """Every path under root with file bytes, so any write or new path shows up."""
-    return {
-        str(path.relative_to(root)): (path.read_bytes() if path.is_file() else None)
-        for path in sorted(root.rglob("*"))
-    }
+    """Every path under root with file bytes, so any write or new path shows up.
+
+    A symbolic link is recorded by its target and never read through: a tool manager's shims
+    each point at one large program, and reading them all used more than 12 GiB of memory.
+    """
+    entries: dict[str, bytes | None] = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            entries[str(path.relative_to(root))] = b"-> " + os.fsencode(os.readlink(path))
+        else:
+            entries[str(path.relative_to(root))] = path.read_bytes() if path.is_file() else None
+    return entries
 
 
 class ProfileFixture(unittest.TestCase):
@@ -71,6 +79,13 @@ class ProfileFixture(unittest.TestCase):
     def env(self) -> dict[str, str]:
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         env["HOME"] = str(self.home)
+        # A tool manager's shim (mise) writes its own files into HOME when it starts python3, which
+        # the write checks then report. Take the shim directories off PATH so the tool starts the
+        # real interpreter; when that leaves no python3, PATH stays as it is.
+        parts = env.get("PATH", "").split(os.pathsep)
+        kept = [part for part in parts if not part.rstrip("/").endswith("/mise/shims")]
+        if kept != parts and shutil.which("python3", path=os.pathsep.join(kept)):
+            env["PATH"] = os.pathsep.join(kept)
         env["DZCTO_NO_OPEN"] = "1"
         # Discovery must describe the fixture cwd only, never an enclosing checkout.
         env["GIT_CEILING_DIRECTORIES"] = str(self.root)
