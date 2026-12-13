@@ -1708,6 +1708,15 @@ class TestArtifactWritePath(unittest.TestCase):
         """
         return [path for path in self.reports_dir().glob(pattern) if path.stem != artifact.SAMPLE_REPORT_STEM]
 
+    def assert_streams_exclude(self, result, value, case):
+        """Assert neither captured stream carries `value`, without printing it on failure."""
+        for stream in ("stdout", "stderr"):
+            self.assertFalse(value in getattr(result, stream), f"{case}: {stream} contains the fixture value")
+
+    def assert_stderr_has(self, result, fragment, case):
+        """Assert stderr carries a fixed diagnostic label, without printing the stream on failure."""
+        self.assertTrue(fragment in result.stderr, f"{case}: stderr lacks {fragment!r}")
+
     def test_open_flag_preserves_stdout_path_and_prints_share_recipe(self):
         with mock.patch.dict(os.environ, {"DZCTO_NO_OPEN": "1"}):
             result = self.generate(v1_report(), "CEO Report open and share", "--open")
@@ -2159,12 +2168,14 @@ class TestArtifactWritePath(unittest.TestCase):
             "CEO Report blocked",
             check=False,
         )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("secret detected in headline", result.stderr)
-        self.assertIn("github_pat", result.stderr)
-        self.assertEqual(self.authored_reports(), [])
-        self.assertEqual(self.authored_reports("*.json"), [])
-        self.assertFalse((self.reports_dir() / "data.json").exists())
+        case = "blocked-headline"
+        self.assertNotEqual(result.returncode, 0, f"{case}: exit status must be nonzero")
+        self.assert_stderr_has(result, "secret detected in headline", case)
+        self.assert_stderr_has(result, "github_pat", case)
+        self.assert_streams_exclude(result, GITHUB_TOKEN, case)
+        self.assertFalse(bool(self.authored_reports()), f"{case}: report HTML was written")
+        self.assertFalse(bool(self.authored_reports("*.json")), f"{case}: report JSON was written")
+        self.assertFalse((self.reports_dir() / "data.json").exists(), f"{case}: data.json was written")
 
     def test_high_confidence_secret_in_title_blocks_before_slug_write(self):
         data_file = self.workspace.parent / "clean-title-source.json"
@@ -2174,14 +2185,19 @@ class TestArtifactWritePath(unittest.TestCase):
             "--title", f"CEO Report {GITHUB_TOKEN}", "--data-file", str(data_file),
             check=False,
         )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("secret detected in title", result.stderr)
-        self.assertEqual(list(self.reports_dir().glob("*ghp*")), [])
+        case = "blocked-title"
+        self.assertNotEqual(result.returncode, 0, f"{case}: exit status must be nonzero")
+        self.assert_stderr_has(result, "secret detected in title", case)
+        self.assert_streams_exclude(result, GITHUB_TOKEN, case)
+        self.assertFalse(
+            any("ghp" in path.name for path in self.reports_dir().iterdir()),
+            f"{case}: report filenames contain the fixture prefix",
+        )
 
         self.generate(v1_report(), "CEO Report clean")
         html = (self.reports_dir() / "2026-06-25-ceo-report-clean.html").read_text(encoding="utf-8")
-        self.assertNotIn(GITHUB_TOKEN, html)
-        self.assertIn("dzcto-provenance", html)
+        self.assertFalse(GITHUB_TOKEN in html, f"{case}: report HTML contains the fixture value")
+        self.assertTrue("dzcto-provenance" in html, f"{case}: report HTML lacks dzcto-provenance")
 
     def test_high_confidence_secret_in_metric_value_blocks(self):
         result = self.generate(
@@ -2202,24 +2218,30 @@ class TestArtifactWritePath(unittest.TestCase):
             "--title", "CEO Report body secret", "--body-file", str(body_file),
             check=False,
         )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("body@", result.stderr)
-        self.assertIn("aws_access_key", result.stderr)
-        self.assertEqual(self.authored_reports(), [])
+        case = "blocked-raw-body"
+        self.assertNotEqual(result.returncode, 0, f"{case}: exit status must be nonzero")
+        self.assert_stderr_has(result, "body@", case)
+        self.assert_stderr_has(result, "aws_access_key", case)
+        self.assert_streams_exclude(result, AWS_TOKEN, case)
+        self.assertFalse(bool(self.authored_reports()), f"{case}: report HTML was written")
+        self.assertFalse(bool(self.authored_reports("*.json")), f"{case}: report JSON was written")
 
     def test_low_confidence_secret_is_redacted_and_warned(self):
         result = self.generate(
             v1_report(risks_blockers=[{"risk": "Leak", "detail": LOW_GENERIC_SECRET, "severity": "medium"}]),
             "CEO Report low secret",
+            check=False,
         )
-        self.assertEqual(result.returncode, 0)
-        self.assertIn("redacted", result.stderr)
-        self.assertIn("generic_assignment", result.stderr)
+        case = "generic-assignment"
+        self.assertEqual(result.returncode, 0, f"{case}: exit status must be zero")
+        self.assert_stderr_has(result, "redacted", case)
+        self.assert_stderr_has(result, "generic_assignment", case)
+        self.assert_streams_exclude(result, LOW_GENERIC_VALUE, case)
         html = (self.reports_dir() / "2026-06-25-ceo-report-low-secret.html").read_text(encoding="utf-8")
         emitted = (self.reports_dir() / "2026-06-25-ceo-report-low-secret.json").read_text(encoding="utf-8")
-        self.assertNotIn(LOW_GENERIC_VALUE, html)
-        self.assertNotIn(LOW_GENERIC_VALUE, emitted)
-        self.assertIn("[REDACTED:generic_assignment]", emitted)
+        self.assertFalse(LOW_GENERIC_VALUE in html, f"{case}: report HTML contains the fixture value")
+        self.assertFalse(LOW_GENERIC_VALUE in emitted, f"{case}: report JSON contains the fixture value")
+        self.assertTrue("[REDACTED:generic_assignment]" in emitted, f"{case}: report JSON lacks the redaction marker")
 
     def test_prose_and_git_sha_survive_end_to_end(self):
         data = v1_report(
